@@ -232,7 +232,13 @@ class WindowsGpuZaehler:
             raise OSError("Leistungsindikatoren gibt es nur unter Windows")
         self._pdh = ctypes.WinDLL("pdh")
         self._engine = self._oeffnen(_PFAD_ENGINE)
-        self._speicher = self._oeffnen(_PFAD_SPEICHER)
+        try:
+            self._speicher = self._oeffnen(_PFAD_SPEICHER)
+        except OSError:
+            # Sonst bleibt die Engine-Abfrage offen, und wer den Start
+            # wiederholt, sammelt mit jedem Versuch ein Handle mehr an.
+            self._schliessen(self._engine)
+            raise
         # Optional: fehlt der Zaehler, sollen Auslastung und VRAM trotzdem
         # kommen. Der Grund bleibt stehen und wird mit ausgeliefert.
         self._geteilt: tuple[wintypes.HANDLE, wintypes.HANDLE] | None = None
@@ -263,8 +269,12 @@ class WindowsGpuZaehler:
             abfrage, pfad, 0, ctypes.byref(zaehler)
         )
         if ergebnis != 0:
+            self._pdh.PdhCloseQuery(abfrage)
             raise OSError(f"Zaehler '{pfad}' nicht verfuegbar (0x{ergebnis & 0xFFFFFFFF:08x})")
         return abfrage, zaehler
+
+    def _schliessen(self, paar: tuple[wintypes.HANDLE, wintypes.HANDLE]) -> None:
+        self._pdh.PdhCloseQuery(paar[0])
 
     def _sammeln(
         self, paar: tuple[wintypes.HANDLE, wintypes.HANDLE]

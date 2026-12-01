@@ -237,6 +237,74 @@ class TestErgaenzen:
         [ergebnis] = probe.ergaenzen([sample])
         assert ergebnis.shared_used_bytes.note == "amdgpu_top meldet nichts"
 
+    def test_gescheiterter_start_wird_nicht_jede_sekunde_wiederholt(
+        self, monkeypatch
+    ):
+        # ergaenzen laeuft mit jedem Sample. Ein Start, der einmal scheitert,
+        # scheitert wieder - und jeder Versuch kostete PDH-Aufrufe.
+        from gateway import telemetry, windows_gpu
+
+        versuche = 0
+
+        def scheitert():
+            nonlocal versuche
+            versuche += 1
+            raise OSError("Zaehler nicht verfuegbar")
+
+        monkeypatch.setattr(windows_gpu, "WindowsGpuZaehler", scheitert)
+        probe = telemetry._WindowsZaehlerProbe()
+        sample = self._sample()
+        for _ in range(5):
+            assert probe.ergaenzen([sample]) == [sample]
+        assert versuche == 1
+
+
+class TestAbfragenSchliessen:
+    """Ein gescheiterter Start darf keine offene PDH-Abfrage zuruecklassen."""
+
+    class FakePdh:
+        def __init__(self, scheitert_bei: str):
+            self.scheitert_bei = scheitert_bei
+            self.offen: set[int] = set()
+            self._naechste = 0
+
+        def PdhOpenQueryW(self, _quelle, _nutzer, ziel):
+            self._naechste += 1
+            ziel._obj.value = self._naechste
+            self.offen.add(self._naechste)
+            return 0
+
+        def PdhAddEnglishCounterW(self, _abfrage, pfad, _nutzer, _ziel):
+            return 0xC0000BB8 if self.scheitert_bei in pfad else 0
+
+        def PdhCloseQuery(self, abfrage):
+            self.offen.discard(abfrage.value)
+            return 0
+
+    def _zaehler(self, pdh):
+        from gateway.windows_gpu import WindowsGpuZaehler
+
+        z = object.__new__(WindowsGpuZaehler)
+        z._pdh = pdh
+        return z
+
+    def test_oeffnen_schliesst_bei_fehlendem_zaehler(self):
+        pdh = self.FakePdh("Shared Usage")
+        z = self._zaehler(pdh)
+        with pytest.raises(OSError):
+            z._oeffnen(r"\GPU Adapter Memory(*)\Shared Usage")
+        assert pdh.offen == set()
+
+    def test_start_schliesst_die_engine_abfrage(self, monkeypatch):
+        from gateway import windows_gpu
+
+        pdh = self.FakePdh("Dedicated Usage")
+        monkeypatch.setattr(windows_gpu.sys, "platform", "win32")
+        monkeypatch.setattr(windows_gpu.ctypes, "WinDLL", lambda _: pdh, raising=False)
+        with pytest.raises(OSError):
+            windows_gpu.WindowsGpuZaehler()
+        assert pdh.offen == set()
+
 
 @pytest.mark.skipif(sys.platform != "win32", reason="nur unter Windows")
 class TestGegenDasEchteSystem:

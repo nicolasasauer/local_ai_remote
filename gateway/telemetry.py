@@ -225,6 +225,10 @@ class _WindowsZaehlerProbe:
 
     def __init__(self) -> None:
         self._zaehler: windows_gpu.WindowsGpuZaehler | None = None
+        #: Warum die Zaehler fuer ``ergaenzen`` nicht starten. Einmal
+        #: gescheitert, bleibt es dabei: ``ergaenzen`` laeuft mit jedem Sample,
+        #: und ein Startversuch pro Sekunde kostete jedes Mal PDH-Aufrufe.
+        self._ergaenzen_fehlt: str | None = None
 
     def __call__(self) -> list[GpuSample]:
         if self._zaehler is None:
@@ -291,8 +295,14 @@ class _WindowsZaehlerProbe:
         verschiebt - die Leistungsindikatoren schon. Gerade dieser Wert
         erklaert ein zaehes Modell, deshalb wird er hier nachgetragen.
         """
+        if self._ergaenzen_fehlt is not None:
+            return proben
         if self._zaehler is None:
-            self._zaehler = windows_gpu.WindowsGpuZaehler()
+            try:
+                self._zaehler = windows_gpu.WindowsGpuZaehler()
+            except Exception as exc:  # noqa: BLE001 - Quelle laeuft ohne weiter
+                self._ergaenzen_fehlt = str(exc) or type(exc).__name__
+                return proben
         geteilt = self._zaehler.geteilter_speicher()
         if geteilt is None:
             return proben
